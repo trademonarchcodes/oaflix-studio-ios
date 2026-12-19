@@ -61,6 +61,17 @@ struct PublishedTitle: Decodable, Identifiable {
     let views_count: Int?
     let likes_count: Int?
     let downloads_count: Int?
+    var scheduled: Bool { is_published && ReleasePolicy.isFuture(release_date) }
+    var publicationLabel: String { !is_published ? "Unpublished" : scheduled ? "Scheduled" : "Published" }
+}
+enum ReleasePolicy {
+    static func isFuture(_ raw: String?, now: Date = Date()) -> Bool {
+        guard let raw else { return false }
+        let format = ISO8601DateFormatter(); format.formatOptions = [.withInternetDateTime,.withFractionalSeconds]
+        if let date = format.date(from:raw) { return date > now }
+        format.formatOptions = [.withInternetDateTime]
+        return format.date(from:raw).map { $0 > now } ?? false
+    }
 }
 struct StudioNotice: Decodable, Identifiable { let id: String; let title: String; let body: String; let created_at: String; let read_at: String? }
 struct TrailerReview: Decodable, Identifiable { let id: String; let title: String; let trailer_path: String; let status: String }

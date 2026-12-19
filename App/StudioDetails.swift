@@ -67,6 +67,7 @@ struct SubmissionDetail: View {
     @ObservedObject var store: StudioStore
     @State private var row: Submission
     @State private var kind: AssetKind = .video
+    @State private var subtitleLanguage = "en"
     @State private var choosing = false
     @State private var busy = false
     @State private var progress = 0.0
@@ -119,7 +120,10 @@ struct SubmissionDetail: View {
                 if let path=row.video_path { MediaActions(api:store.api,identity:store.identity,path:path,downloadAllowed:store.identity.role == .superAdmin) }
                 asset(.trailer,existing:row.trailer_path)
                 if let path=row.trailer_path { MediaActions(api:store.api,identity:store.identity,path:path) }
-                if ownsDraft { asset(.subtitle,existing:row.subtitle_tracks?.first?.path) }
+                if ownsDraft {
+                    Picker("Subtitle language",selection:$subtitleLanguage) { Text("English").tag("en");Text("French").tag("fr");Text("Yoruba").tag("yo");Text("Spanish").tag("es") }
+                    asset(.subtitle,existing:row.subtitle_tracks?.first(where:{$0.language == subtitleLanguage})?.path)
+                }
             }
             if ownsDraft {
                 Button("Submit for review") { confirmSubmit=true }
@@ -152,11 +156,12 @@ struct SubmissionDetail: View {
         busy=true; progress=0; message=nil
         let selected=kind
         let draft=row
+        let language=subtitleLanguage
         Task {
             defer { busy=false }
             do {
                 let asset=try AssetChoice(url:url,kind:selected)
-                let result=try await store.api.upload(asset,kind:selected,draft:draft,identity:store.identity,progress:{value in Task{@MainActor in progress=value}})
+                let result=try await store.api.upload(asset,kind:selected,draft:draft,identity:store.identity,subtitleLanguage:language,progress:{value in Task{@MainActor in progress=value}})
                 row=result; store.replace(result); message="\(selected.label) saved to draft."
             } catch { message=error.localizedDescription }
         }
@@ -214,7 +219,7 @@ struct LibraryView: View {
         List {
             ForEach(store.library.filter{query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)}) { row in
                 NavigationLink { LibraryDetail(store:store,initial:row) } label: {
-                    VStack(alignment:.leading,spacing:5) { Text(row.title).font(.headline); Text("\(row.content_type) • \(row.is_published ? "Published":"Unpublished")").font(.caption).foregroundStyle(.secondary) }
+                    VStack(alignment:.leading,spacing:5) { Text(row.title).font(.headline); Text("\(row.content_type) • \(row.publicationLabel)").font(.caption).foregroundStyle(.secondary) }
                 }
             }
         }.navigationTitle("Library").searchable(text:$query).refreshable{await store.reload()}
@@ -223,14 +228,14 @@ struct LibraryView: View {
 struct LibraryDetail: View {
     @ObservedObject var store: StudioStore
     @State private var row:PublishedTitle
-    @State private var confirm=false
+    @State private var confirmValue:Bool?
     @State private var edit=false
     @State private var busy=false
     @State private var message:String?
     init(store:StudioStore,initial:PublishedTitle){self.store=store;_row=State(initialValue:initial)}
     var body:some View {
         Form {
-            Section { Text(row.title).font(.title2.bold()); Text(row.synopsis ?? ""); LabeledContent("Publication",value:row.is_published ? "Published":"Unpublished")
+            Section { Text(row.title).font(.title2.bold()); Text(row.synopsis ?? ""); LabeledContent("Publication",value:row.publicationLabel)
                 if let date=row.release_date { Text("Release: "+date).font(.caption) }
             }
             Section("Engagement") { LabeledContent("Views",value:String(row.views_count ?? 0));LabeledContent("Likes",value:String(row.likes_count ?? 0));LabeledContent("Downloads",value:String(row.downloads_count ?? 0)) }
@@ -238,14 +243,17 @@ struct LibraryDetail: View {
             if let path=row.trailer_path { Section("Trailer"){MediaActions(api:store.api,identity:store.identity,path:path)} }
             Section("Manage content") {
                 Button("Edit metadata"){edit=true}
-                if store.identity.role == .superAdmin { Button(row.is_published ? "Unpublish":"Publish now"){confirm=true}.disabled(busy) }
+                if store.identity.role == .superAdmin {
+                    if !row.is_published || row.scheduled { Button("Publish now"){confirmValue=true}.disabled(busy) }
+                    if row.is_published { Button("Unpublish",role:.destructive){confirmValue=false}.disabled(busy) }
+                }
             }
             if let message { Text(message) }
-        }.navigationTitle("Content").confirmationDialog(row.is_published ? "Unpublish this title? Media will be preserved." : "Publish this approved title now?",isPresented:$confirm){
-            Button(row.is_published ? "Unpublish":"Publish now"){publish()}
+        }.navigationTitle("Content").confirmationDialog(confirmValue == false ? "Unpublish this title? Media will be preserved." : "Publish this approved title now?",isPresented:Binding(get:{confirmValue != nil},set:{if !$0{confirmValue=nil}})){
+            if let value=confirmValue { Button(value ? "Publish now":"Unpublish"){publish(value)} }
         }.sheet(isPresented:$edit){NavigationStack{MetadataEditor(store:store,submission:nil,movie:row.id,initialTitle:row.title,initialSynopsis:row.synopsis ?? "",initialGenres:row.genres?.joined(separator:", ") ?? "")}}
     }
-    func publish(){
-        busy=true;Task{defer{busy=false};do{try await store.api.publish(row,value:!row.is_published,identity:store.identity);await store.reload();if let updated=store.library.first(where:{$0.id==row.id}){row=updated};message="Publication request confirmed."}catch{message=error.localizedDescription}}
+    func publish(_ value:Bool){
+        confirmValue=nil;busy=true;Task{defer{busy=false};do{try await store.api.publish(row,value:value,identity:store.identity);await store.reload();if let updated=store.library.first(where:{$0.id==row.id}){row=updated};message="Publication request confirmed."}catch{message=error.localizedDescription}}
     }
 }

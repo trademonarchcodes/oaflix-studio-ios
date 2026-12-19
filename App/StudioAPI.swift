@@ -69,7 +69,7 @@ extension Backend {
             throw error
         }
     }
-    func upload(_ asset: AssetChoice, kind: AssetKind, draft: Submission, identity: Identity, progress: @escaping @Sendable (Double) -> Void) async throws -> Submission {
+    func upload(_ asset: AssetChoice, kind: AssetKind, draft: Submission, identity: Identity, subtitleLanguage: String = "en", progress: @escaping @Sendable (Double) -> Void) async throws -> Submission {
         guard draft.publisher_id == identity.account.id, draft.status == "draft" else { throw CompanionError.membership }
         // The original document is read only. The provider's access is held for the upload.
         let accessed = asset.url.startAccessingSecurityScopedResource()
@@ -102,9 +102,13 @@ extension Backend {
             throw CompanionError.transfer("File upload failed (\((response as? HTTPURLResponse)?.statusCode ?? 0)). Check storage limits and retry.")
         }
         if kind == .subtitle {
-            let old = draft.subtitle_tracks ?? []
-            let rows = old.map { ["path":$0.path,"language":$0.language ?? "und","label":$0.label ?? "Subtitles"] } + [["path":path,"language":"en","label":"English"]]
-            return try await patchDraft(draft.id,changes:["subtitle_tracks":rows],identity:identity)
+            guard ["en","fr","yo","es"].contains(subtitleLanguage) else { throw CompanionError.invalid("Choose a supported subtitle language.") }
+            struct Result: Decodable { let saved: Bool }
+            let saved: Result = try await authorizedRequest("/rest/v1/rpc/studio_edit_existing_content",identity:identity,allowed:Self.publishers,method:"POST",body:["p_submission_id":draft.id,"p_movie_id":NSNull(),"p_changes":["subtitle_updates":[["language":subtitleLanguage,"path":path]]]])
+            guard saved.saved else { throw CompanionError.transfer("Subtitle could not be confirmed.") }
+            let rows: [Submission] = try await authorizedRequest("/rest/v1/movie_submissions?id=eq.\(draft.id)&publisher_id=eq.\(identity.account.id)&select=*",identity:identity,allowed:Self.publishers)
+            guard let row=rows.first else { throw CompanionError.transfer("Refresh the draft to confirm the subtitle.") }
+            return row
         }
         return try await patchDraft(draft.id,changes:[kind.rawValue+"_path":path],identity:identity)
     }
@@ -118,7 +122,7 @@ extension Backend {
     }
     func editMetadata(submission: String?, movie: String?, title: String, synopsis: String, genres: String, identity: Identity) async throws {
         struct Result: Decodable { let saved: Bool }
-        let result: Result = try await authorizedRequest("/rest/v1/rpc/studio_edit_existing_content",identity:identity,allowed:Self.publishers,method:"POST",body:["p_submission_id":submission as Any? ?? NSNull(),"p_movie_id":movie as Any? ?? NSNull(),"p_changes":["title":title,"synopsis":synopsis,"description":synopsis,"genres":DraftInput.tags(genres)]])
+        let result: Result = try await authorizedRequest("/rest/v1/rpc/studio_edit_existing_content",identity:identity,allowed:Self.publishers,method:"POST",body:["p_submission_id":submission as Any? ?? NSNull(),"p_movie_id":movie as Any? ?? NSNull(),"p_changes":["title":title,"synopsis":synopsis,"genres":DraftInput.tags(genres)]])
         guard result.saved else { throw CompanionError.transfer("Metadata change was not confirmed.") }
     }
 }

@@ -117,7 +117,7 @@ struct StudioProfile: View {
             }
             Section("Account & application"){
                 LabeledContent("Access",value:"Active membership")
-                LabeledContent("Version",value:"1.0 (1)")
+                LabeledContent("Version",value:(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")+" ("+(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "")+")")
                 Button("Sign out",role:.destructive){confirming=true}
             }
         }.navigationTitle("Profile").confirmationDialog("Sign out of Studio?",isPresented:$confirming){Button("Sign out",role:.destructive){Task{await account.signOut()}}}
