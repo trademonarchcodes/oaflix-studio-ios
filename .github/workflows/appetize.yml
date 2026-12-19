@@ -1,0 +1,85 @@
+name: Upload OAFLIX Studio to Appetize
+
+on:
+  workflow_run:
+    workflows: ["iOS Studio simulator"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful Studio simulator workflow run ID
+        required: true
+        default: "50415570284"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: oaflix-studio-appetize
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check Appetize configuration
+        env:
+          APPETIZE_API_TOKEN: ${{ secrets.APPETIZE_API_TOKEN }}
+          BUILD_RUN_ID: ${{ github.event.workflow_run.id || inputs.build_run_id }}
+        run: |
+          if [ -z "$APPETIZE_API_TOKEN" ]; then
+            echo "::error::Add APPETIZE_API_TOKEN as a GitHub Actions repository secret first."
+            exit 1
+          fi
+          if [[ ! "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid build run ID."
+            exit 1
+          fi
+      - name: Download existing Studio simulator artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: OAFLIX-Studio-Simulator
+          path: simulator-build
+          run-id: ${{ github.event.workflow_run.id || inputs.build_run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify simulator package
+        run: |
+          test -f simulator-build/OAFLIX-Studio-Simulator.zip
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("simulator-build/OAFLIX-Studio-Simulator.zip") as z:
+              if "OAFLIXStudio.app/Info.plist" not in z.namelist():
+                  raise SystemExit("Missing OAFLIXStudio.app/Info.plist in simulator package.")
+              if z.testzip() is not None:
+                  raise SystemExit("Invalid simulator ZIP.")
+          PY
+      - name: Upload simulator to Appetize
+        env:
+          APPETIZE_API_TOKEN: ${{ secrets.APPETIZE_API_TOKEN }}
+        run: |
+          # Do not print the response: it can contain shareable build links.
+          umask 077
+          RESPONSE="$RUNNER_TEMP/appetize-response.json"
+          trap 'rm -f "$RESPONSE"' EXIT
+          curl --silent --show-error --fail --max-time 300 \
+            --request POST \
+            --header "X-API-KEY: $APPETIZE_API_TOKEN" \
+            --form "file=@simulator-build/OAFLIX-Studio-Simulator.zip;type=application/zip" \
+            --form "platform=ios" \
+            --form "fileType=zip" \
+            --form "note=OAFLIX Studio iOS simulator development preview" \
+            --output "$RESPONSE" \
+            "https://api.appetize.io/v1/apps/"
+          python - "$RESPONSE" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              payload = json.load(f)
+          if not isinstance(payload, dict) or not (payload.get("publicKey") or payload.get("buildId")):
+              raise SystemExit("Appetize did not confirm a build identifier; check dashboard.")
+          PY
+          echo "Appetize accepted the upload. Open your signed-in Appetize Apps dashboard to run OAFLIX Studio." >> "$GITHUB_STEP_SUMMARY"
