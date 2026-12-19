@@ -115,6 +115,18 @@ struct StudioProfile: View {
                 if store.identity.role == .superAdmin { NavigationLink { TrailerQueue(store:store) } label:{Label("Trailer reviews",systemImage:"film") } }
                 Link(destination:URL(string:"https://oaflixstudio.pages.dev")!){Label("Studio website",systemImage:"globe")}
             }
+            Section("Help Centre") {
+                NavigationLink {
+                    FeatureHelpCentre(topics: (store.isPublisher ? [
+                        ("Create a draft", "Open Create, choose the content type, and enter the real title, producer and metadata. The local Help links highlight the type and title controls."),
+                        ("Attach media", "Open a draft, attach required media and review your metadata before submitting. No guide submits automatically.")
+                    ] : []) + [
+                        ("Submissions and reviews", "Use the status filter to browse only accessible submissions. Inspect the detail before any intentional review decision."),
+                        ("Notifications and analytics", "Profile links to accessible notifications, analytics and learning resources."),
+                        ("Account access", "Your Studio role determines available screens; help never changes or expands access.")
+                    ])
+                } label: { Label("Browse feature guides", systemImage: "questionmark.circle") }
+            }
             Section("Account & application"){
                 LabeledContent("Access",value:"Active membership")
                 LabeledContent("Version",value:(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")+" ("+(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "")+")")

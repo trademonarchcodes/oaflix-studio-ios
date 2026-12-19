@@ -124,7 +124,9 @@ struct SubmissionList: View {
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
-                Picker("Status",selection:$filter) { ForEach(["All","Draft","Pending","Approved","Rejected"],id:\.self) { Text($0).tag($0) } }.pickerStyle(.menu)
+                GuidedFeature(id: "filter-submissions", title: "Filter submissions", detail: "Status filters narrow the accessible list without altering any submission.", instruction: "Choose a different status in the highlighted picker.", token: filter) {
+                    Picker("Status",selection:$filter) { ForEach(["All","Draft","Pending","Approved","Rejected"],id:\.self) { Text($0).tag($0) } }.pickerStyle(.menu)
+                }
                 if filtered.isEmpty { Text("No matching submissions.").foregroundStyle(.secondary).padding() }
                 ForEach(filtered) { row in NavigationLink { SubmissionDetail(store:store,initial:row) } label: { SubmissionRow(row:row) }.buttonStyle(.plain) }
             }.padding()
@@ -148,7 +150,9 @@ struct NewDraftView: View {
     var body: some View {
         Form {
             Section("Content type") {
-                Picker("Type",selection:$input.kind) { ForEach(ContentKind.allCases) { Text($0.label).tag($0) } }
+                GuidedFeature(id: "draft-type", title: "Content type", detail: "Choose the kind of content you intend to create. Series and episode types use different metadata.", instruction: "Choose a different type in the highlighted picker.", token: String(describing: input.kind)) {
+                    Picker("Type",selection:$input.kind) { ForEach(ContentKind.allCases) { Text($0.label).tag($0) } }
+                }
                 if input.kind == .series { Stepper("Seasons: \(input.seasonCount)",value:$input.seasonCount,in:1...100) }
                 if input.kind.needsParent {
                     Picker("Parent",selection:$input.parent) { Text("Choose title").tag(Optional<ParentChoice>.none); ForEach(parents) { Text($0.title).tag(Optional($0)) } }
@@ -161,7 +165,10 @@ struct NewDraftView: View {
                 if input.kind == .moviePart { Stepper("Part \(input.part)",value:$input.part,in:1...100) }
             }
             Section("Metadata") {
-                TextField("Title",text:$input.title); TextField("Producer",text:$input.producer)
+                GuidedFeature(id: "draft-title", title: "Title metadata", detail: "Enter the real title of your movie, series or episode. This only edits your draft until you explicitly save.", instruction: "Enter or change the title in the highlighted field.", token: input.title.isEmpty ? nil : input.title) {
+                    TextField("Title",text:$input.title)
+                }
+                TextField("Producer",text:$input.producer)
                 TextField("Synopsis",text:$input.synopsis,axis:.vertical).lineLimit(3...6)
                 TextField("Genres (comma separated)",text:$input.genreText)
                 TextField("Age rating",text:$input.rating)
