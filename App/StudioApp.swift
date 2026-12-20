@@ -187,10 +187,23 @@ struct SubmissionList: View {
 struct NewDraftView: View {
     @ObservedObject var store: StudioStore
     @EnvironmentObject private var guide:WalkthroughCoordinator
-    @State private var input = DraftInput()
+    @State private var input:DraftInput
+    @State private var practiceDraftID:String?
+    private var localDraftKey:String {"oaflix.studio.localdraft."+store.identity.account.id}
+    private var practiceIDKey:String {"oaflix.studio.guidedDraft."+store.identity.account.id}
     @State private var created: Submission?
     @State private var saving = false
     @State private var error: String?
+    init(store:StudioStore) {
+        self.store=store
+        let key="oaflix.studio.localdraft."+store.identity.account.id
+        let saved=UserDefaults.standard.data(forKey:key).flatMap{try? JSONDecoder().decode(DraftInput.self,from:$0)}
+        _input=State(initialValue:saved ?? DraftInput())
+        _practiceDraftID=State(initialValue:UserDefaults.standard.string(forKey:"oaflix.studio.guidedDraft."+store.identity.account.id))
+    }
+    private func persistLocalDraft(){
+        if let data=try? JSONEncoder().encode(input){UserDefaults.standard.set(data,forKey:localDraftKey)}
+    }
     var parents: [ParentChoice] {
         if input.kind == .episode {
             let published = store.library.filter{$0.content_type=="series" && $0.is_published}.map{ParentChoice(id:$0.id,title:$0.title,draft:false)}
@@ -204,10 +217,14 @@ struct NewDraftView: View {
             if guide.current?.id=="creator.create" {
                 Section {
                     Button("Start a new draft") {
-                        input=DraftInput()
+                        persistLocalDraft()
                         guide.record("draft-created",step:"creator.create")
                     }.studioSpotlight("creator.create",title:"New draft",instruction:"Start the editable draft form. No submission is sent until you explicitly save and submit.")
                 }
+            }
+            if let id=practiceDraftID, let row=store.submissions.first(where:{$0.id==id}), ["creator.video","creator.banners","creator.metadata","creator.submit","creator.track-edit"].contains(guide.current?.id ?? "") {
+                Button("Resume practice draft"){created=row}
+                    .studioSpotlight(guide.current?.id ?? "",title:"Resume saved draft",instruction:"Open the actual saved submission to continue this guide.")
             }
             Section("Content type") {
                 GuidedFeature(id: "draft-type", title: "Content type", detail: "Choose the kind of content you intend to create. Series and episode types use different metadata.", instruction: "Choose a different type in the highlighted picker.", token: String(describing: input.kind)) {
@@ -247,6 +264,7 @@ struct NewDraftView: View {
                 if let error { Text(error).foregroundStyle(.red).font(.caption) }
             }
         }.navigationTitle("Create content").onChange(of:input.kind){_ in input.parent=nil;guide.record("type-selected",step:"creator.type")}
+            .onChange(of:input){_ in persistLocalDraft()}
             .sheet(item:$created,onDismiss:{ Task { await store.reload() } }) { row in NavigationStack { SubmissionDetail(store:store,initial:row) } }
     }
     func save() {
@@ -256,7 +274,9 @@ struct NewDraftView: View {
         Task {
             defer { saving=false }
             do {
-                let row=try await store.api.createDraft(draft,identity:store.identity); store.replace(row); created=row; input=DraftInput()
+                let row=try await store.api.createDraft(draft,identity:store.identity); store.replace(row); created=row
+                if guide.current != nil {practiceDraftID=row.id;UserDefaults.standard.set(row.id,forKey:practiceIDKey)}
+                input=DraftInput();UserDefaults.standard.removeObject(forKey:localDraftKey)
             } catch { self.error=error.localizedDescription }
         }
     }
