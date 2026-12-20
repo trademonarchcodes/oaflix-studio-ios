@@ -7,6 +7,13 @@ final class ReleasePolicyTests:XCTestCase{
         XCTAssertFalse(ReleasePolicy.isFuture("2026-12-18T00:00:00Z",now:now))
         XCTAssertFalse(ReleasePolicy.isFuture(nil,now:now))
     }
+    func testPreferredReleaseRequiresSevenDaysButMayBeUnset(){
+        let now=ISO8601DateFormatter().date(from:"2026-12-20T23:15:00Z")!
+        XCTAssertFalse(ReleasePolicy.savedRequestAllowed("2026-12-22T12:00:00+01:00",now:now))
+        XCTAssertFalse(ReleasePolicy.savedRequestAllowed("2026-12-27T12:00:00+01:00",now:now))
+        XCTAssertTrue(ReleasePolicy.savedRequestAllowed("2026-12-29T12:00:00+01:00",now:now))
+        XCTAssertTrue(ReleasePolicy.savedRequestAllowed(nil,now:now))
+    }
     func testMetadataEditOnlySendsServerAllowedKeys() async throws {
         let id="11111111-1111-4111-8111-111111111111"
         let session=Session(access_token:"fixture",refresh_token:"fixture-refresh",expires_at:Date().timeIntervalSince1970+3600,expires_in:3600,user:Account(id:id,email:nil))
