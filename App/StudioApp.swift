@@ -70,6 +70,7 @@ struct StudioTabs: View {
         case "admin.edit":selected=3
         case "admin.preview","admin.download","admin.decision":selected=1
         case "admin.creators","admin.analytics":selected=4;profileEpoch+=1
+        case "admin.database":selected=0
         default:break
         }
     }
@@ -117,12 +118,14 @@ struct StudioHome: View {
                         .studioSpotlight("creator.dashboard",title:"Dashboard",instruction:"Refresh your real dashboard totals.")
                         .studioSpotlight("admin.dashboard",title:"Admin dashboard",instruction:"Refresh the admin dashboard totals.")
                 }
+                if store.identity.role == .superAdmin && guide.current?.id == "admin.database" { StudioDatabaseManagement(store:store) }
                 LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:12) {
                     metric("Drafts",store.submissions.filter{$0.status=="draft"}.count,"square.and.pencil")
                     metric("Awaiting review",store.submissions.filter{$0.status=="pending"}.count,"clock")
                     metric("Approved",store.submissions.filter{$0.status=="approved"}.count,"checkmark.seal")
                     metric("Published",store.library.filter(\.is_published).count,"play.rectangle")
                 }
+                if store.identity.role == .superAdmin && guide.current?.id != "admin.database" { StudioDatabaseManagement(store:store) }
                 if store.isPublisher {
                     Panel {
                         Label("Create new content",systemImage:"plus.circle").font(.headline)
@@ -281,3 +284,4 @@ struct NewDraftView: View {
         }
     }
 }
+

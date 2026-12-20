@@ -22,7 +22,8 @@ enum StudioWalkthrough {
         WalkthroughStep("admin.publish","publication-confirmed"),
         WalkthroughStep("admin.edit","edit-saved"),
         WalkthroughStep("admin.creators","creators-loaded"),
-        WalkthroughStep("admin.analytics","analytics-loaded")
+        WalkthroughStep("admin.analytics","analytics-loaded"),
+        WalkthroughStep("admin.database","database-usage-refreshed")
     ]
 }
 private struct StudioHighlight:ViewModifier {
@@ -41,3 +42,4 @@ extension View {
         modifier(StudioHighlight(step:step,visible:visible,title:title,instruction:instruction))
     }
 }
+
