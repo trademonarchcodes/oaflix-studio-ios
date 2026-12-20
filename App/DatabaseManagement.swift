@@ -97,6 +97,7 @@ struct DatabaseStorageRing: View {
 }
 struct StudioDatabaseManagement: View {
     @ObservedObject var store:StudioStore
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     var detailed:Bool = false
     @State private var snapshot:DatabaseStorageSnapshot?
     @State private var loading=false
@@ -137,6 +138,10 @@ struct StudioDatabaseManagement: View {
     private var storagePanel:some View {
         Panel {
             Text("Database storage").font(.headline)
+            if !detailed && guide.current?.id == "admin.database" {
+                Button("Refresh live database usage") { Task { await load(userRefresh:true) } }.disabled(loading)
+                    .studioSpotlight("admin.database",title:"Database storage",instruction:"Refresh live database usage and inspect the chart. This does not change data.")
+            }
             if let snapshot { DatabaseStorageRing(snapshot:snapshot) }
             if loading { ProgressView("Checking database…") }
             if let error { Text(error).foregroundStyle(.red).font(.caption) }
@@ -186,10 +191,13 @@ struct StudioDatabaseManagement: View {
             }.disabled(!DatabaseManagementPolicy.validRef(normalizedRef) || label.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || label.count>80 || loading)
         }.navigationTitle("Add backup database").toolbar { ToolbarItem(placement:.cancellationAction){Button("Cancel"){showRegister=false}} } }
     }
-    @MainActor private func load(action:String="overview",payload:[String:Any]=[:]) async {
+    @MainActor private func load(action:String="overview",payload:[String:Any]=[:],userRefresh:Bool=false) async {
         guard store.identity.role == .superAdmin,!loading else {return}
         loading=true;error=nil;defer {loading=false}
-        do { snapshot=try await store.api.databaseManagement(store.identity,action:action,payload:payload) }
+        do {
+            snapshot=try await store.api.databaseManagement(store.identity,action:action,payload:payload)
+            if userRefresh { guide.record("database-usage-refreshed",step:"admin.database") }
+        }
         catch { self.error="Could not load or save database management. Check your connection and Super Admin membership." }
     }
 }
