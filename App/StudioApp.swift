@@ -264,14 +264,20 @@ struct NewDraftView: View {
             }
             Section("Requested release") {
                 Toggle("Request a release date",isOn:$input.schedule)
-                if input.schedule { DatePicker("Release date",selection:$input.release,in:Date()...) }
-                Text("An administrator confirms the actual publication date.").font(.caption).foregroundStyle(.secondary)
+                if input.schedule {
+                    DatePicker("Release date",selection:$input.release,in:ReleasePolicy.pickerMinimum()...)
+                    if !ReleasePolicy.preferredReleaseAllowed(input.release) { Text("Select a new release date at least seven days ahead.").font(.caption).foregroundStyle(.red) }
+                }
+                Text("Preferred release dates must be at least seven days ahead. An administrator confirms the actual publication date.").font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 Button { save() } label: { HStack { if saving { ProgressView() }; Text("Create draft & attach files") } }.disabled(saving || input.title.isEmpty || input.producer.isEmpty)
                 if let error { Text(error).foregroundStyle(.red).font(.caption) }
             }
         }.navigationTitle("Create content").onChange(of:input.kind){_ in input.parent=nil;guide.record("type-selected",step:"creator.type")}
+            .onChange(of:input.schedule){enabled in
+                if enabled && input.release < ReleasePolicy.pickerMinimum() { input.release=ReleasePolicy.pickerMinimum() }
+            }
             .onChange(of:input){_ in persistLocalDraft()}
             .sheet(item:$created,onDismiss:{ Task { await store.reload() } }) { row in NavigationStack { SubmissionDetail(store:store,initial:row) } }
     }

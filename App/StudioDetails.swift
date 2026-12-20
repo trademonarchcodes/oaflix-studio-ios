@@ -83,6 +83,7 @@ struct SubmissionDetail: View {
     @State private var confirmSubmit = false
     @State private var confirmation: ReviewAction?
     @State private var release = Date().addingTimeInterval(7*86400)
+    @State private var preferredRelease = ReleasePolicy.pickerMinimum()
     @State private var edit = false
     @Environment(\.dismiss) private var dismiss
     init(store:StudioStore,initial:Submission) { self.store=store; _row=State(initialValue:initial) }
@@ -102,6 +103,18 @@ struct SubmissionDetail: View {
                     Button("Edit metadata") { edit=true }.disabled(busy)
                         .studioSpotlight("creator.metadata",when:!edit,title:"Metadata",instruction:"Edit the real title description and genres, then save.")
                         .studioSpotlight("creator.track-edit",when:!edit,title:"Track and edit",instruction:"Review the current submission status and make an intentional metadata edit.")
+                }
+            }
+            if ownsDraft {
+                Section("Preferred release") {
+                    if let date=ReleasePolicy.date(row.requested_release_at) { LabeledContent("Current request",value:date.formatted(date:.abbreviated,time:.shortened)) }
+                    else { Text("No preferred release date requested.").foregroundStyle(.secondary) }
+                    if !ReleasePolicy.savedRequestAllowed(row.requested_release_at) {
+                        Text("This release date is now less than seven days away. Update it or clear the request before submitting. Your uploaded files remain saved.").font(.caption).foregroundStyle(.red)
+                    }
+                    DatePicker("New preferred date",selection:$preferredRelease,in:ReleasePolicy.pickerMinimum()...)
+                    Button("Update preferred date") { savePreferredRelease(preferredRelease) }.disabled(busy)
+                    if row.requested_release_at != nil { Button("Clear preferred date") { savePreferredRelease(nil) }.disabled(busy) }
                 }
             }
             files
@@ -144,7 +157,7 @@ struct SubmissionDetail: View {
             }
             if ownsDraft {
                 Button("Submit for review") { confirmSubmit=true }.studioSpotlight("creator.submit",when:!guide.complete,title:"Submit for review",instruction:"Submit only content you genuinely intend to send. Confirm the existing review dialog.")
-                    .disabled(busy || row.poster_path == nil || row.backdrop_path == nil || (row.content_type != "series" && row.video_path == nil))
+                    .disabled(busy || row.poster_path == nil || row.backdrop_path == nil || (row.content_type != "series" && row.video_path == nil) || !ReleasePolicy.savedRequestAllowed(row.requested_release_at))
             }
         }
     }
@@ -172,6 +185,20 @@ struct SubmissionDetail: View {
                     .studioSpotlight("creator.banners",when:type == .poster && !guide.progress.hasEvidence("poster-validated"),title:"Poster artwork",instruction:"Attach the poster image and wait for upload.")
                     .studioSpotlight("creator.banners",when:type == .backdrop && guide.progress.hasEvidence("poster-validated"),title:"Backdrop artwork",instruction:"Attach the landscape backdrop and wait for upload.")
             } else { Text(existing == nil ? "Not attached":"Attached").font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+    func savePreferredRelease(_ date:Date?) {
+        guard !busy,ownsDraft else { return }
+        if let date,!ReleasePolicy.preferredReleaseAllowed(date) { message="Choose a date at least seven days ahead."; return }
+        busy=true;message=nil
+        let value:Any = date.map { ISO8601DateFormatter().string(from:$0) as Any } ?? NSNull()
+        Task {
+            defer { busy=false }
+            do {
+                row=try await store.api.patchDraft(row.id,changes:["requested_release_at":value],identity:store.identity)
+                store.replace(row)
+                message="Preferred release request updated. Your media is still attached."
+            } catch { message=error.localizedDescription }
         }
     }
     func attach(_ url:URL) {
