@@ -65,12 +65,28 @@ struct PublishedTitle: Decodable, Identifiable {
     var publicationLabel: String { !is_published ? "Unpublished" : scheduled ? "Scheduled" : "Published" }
 }
 enum ReleasePolicy {
-    static func isFuture(_ raw: String?, now: Date = Date()) -> Bool {
-        guard let raw else { return false }
+    static func date(_ raw: String?) -> Date? {
+        guard let raw else { return nil }
         let format = ISO8601DateFormatter(); format.formatOptions = [.withInternetDateTime,.withFractionalSeconds]
-        if let date = format.date(from:raw) { return date > now }
+        if let date = format.date(from:raw) { return date }
         format.formatOptions = [.withInternetDateTime]
-        return format.date(from:raw).map { $0 > now } ?? false
+        return format.date(from:raw)
+    }
+    static func isFuture(_ raw: String?, now: Date = Date()) -> Bool {
+        date(raw).map { $0 > now } ?? false
+    }
+    static func preferredReleaseAllowed(_ release: Date, now: Date = Date()) -> Bool {
+        release >= now.addingTimeInterval(7 * 86400)
+    }
+    static func savedRequestAllowed(_ raw: String?, now: Date = Date()) -> Bool {
+        guard let raw else { return true } // A preferred date is optional in Studio iOS.
+        guard let release = date(raw) else { return false }
+        return preferredReleaseAllowed(release,now:now)
+    }
+    static func pickerMinimum(now: Date = Date()) -> Date {
+        // A full extra day keeps the seven-day review window during uploads.
+        let day = Calendar.current.startOfDay(for: now)
+        return Calendar.current.date(byAdding:.day,value:9,to:day) ?? now.addingTimeInterval(8 * 86400)
     }
 }
 struct StudioNotice: Decodable, Identifiable { let id: String; let title: String; let body: String; let created_at: String; let read_at: String? }
@@ -92,7 +108,7 @@ struct DraftInput:Codable,Equatable {
     var episodeTitle = ""
     var parent: ParentChoice?
     var schedule = false
-    var release = Date().addingTimeInterval(86400)
+    var release = ReleasePolicy.pickerMinimum()
     static func tags(_ text: String) -> [String] {
         var seen = Set<String>()
         return text.split(separator:",").map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
@@ -102,7 +118,7 @@ struct DraftInput:Codable,Equatable {
             throw CompanionError.invalid("Title and producer are required.")
         }
         if kind.needsParent && parent == nil { throw CompanionError.invalid("Choose a parent title.") }
-        if schedule && release <= Date() { throw CompanionError.invalid("Choose a future release date.") }
+        if schedule && !ReleasePolicy.preferredReleaseAllowed(release) { throw CompanionError.invalid("Choose a preferred release date at least seven days ahead.") }
         if let parent, kind == .moviePart && parent.draft { throw CompanionError.invalid("Movie parts require a published parent movie.") }
         var payload: [String: Any] = ["publisher_id":owner,"title":title.trimmingCharacters(in:.whitespacesAndNewlines),"producer":producer.trimmingCharacters(in:.whitespacesAndNewlines),"synopsis":synopsis,"description":synopsis,"genres":Self.tags(genreText),"content_warnings":Self.tags(warnings),"content_type":kind.rawValue,"status":"draft","content_rating":rating.isEmpty ? NSNull() as Any : rating,"requested_release_at":schedule ? ISO8601DateFormatter().string(from:release) as Any : NSNull()]
         if kind == .series { payload["season_count"] = seasonCount }
