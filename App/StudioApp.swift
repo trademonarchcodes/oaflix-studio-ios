@@ -123,6 +123,7 @@ struct StudioHome: View {
                     metric("Approved",store.submissions.filter{$0.status=="approved"}.count,"checkmark.seal")
                     metric("Published",store.library.filter(\.is_published).count,"play.rectangle")
                 }
+                if store.identity.role == .superAdmin { StudioDatabaseManagement(store:store) }
                 if store.isPublisher {
                     Panel {
                         Label("Create new content",systemImage:"plus.circle").font(.headline)
@@ -281,3 +282,4 @@ struct NewDraftView: View {
         }
     }
 }
+
