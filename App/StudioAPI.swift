@@ -59,13 +59,16 @@ extension Backend {
         guard row.publisher_id == identity.account.id, row.status == "draft", row.poster_path != nil, row.backdrop_path != nil, row.content_type == "series" || row.video_path != nil else {
             throw CompanionError.invalid("Save a poster, backdrop and required video before submitting.")
         }
+        guard ReleasePolicy.savedRequestAllowed(row.requested_release_at) else {
+            throw CompanionError.invalid("Your requested release is less than seven days away. Update or clear it on this draft before submitting.")
+        }
         do {
             let result = try await patchDraft(row.id,changes:["status":"pending"],identity:identity)
-            guard ["pending","approved","rejected"].contains(result.status) else { throw CompanionError.transfer("Review status was not confirmed.") }
+            guard ["pending","approved","rejected","published"].contains(result.status) else { throw CompanionError.transfer("Review status was not confirmed.") }
             return result
         } catch {
             let verified: [Submission] = (try? await authorizedRequest("/rest/v1/movie_submissions?select=*&id=eq.\(row.id)&publisher_id=eq.\(identity.account.id)",identity:identity,allowed:Self.publishers)) ?? []
-            if let confirmed = verified.first, ["pending","approved","rejected"].contains(confirmed.status) { return confirmed }
+            if let confirmed = verified.first, ["pending","approved","rejected","published"].contains(confirmed.status) { return confirmed }
             throw error
         }
     }
