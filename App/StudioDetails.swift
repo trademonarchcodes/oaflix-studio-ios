@@ -3,6 +3,8 @@ import AVKit
 import UniformTypeIdentifiers
 
 struct MediaActions: View {
+    @EnvironmentObject private var guide:WalkthroughCoordinator
+    var walkthroughVideo = true
     let api: Backend
     let identity: Identity
     let path: String
@@ -14,18 +16,21 @@ struct MediaActions: View {
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             Button { open() } label: { Label("Preview video",systemImage:"play.circle.fill") }.disabled(downloading)
+                .studioSpotlight("admin.preview",when:walkthroughVideo && preview==nil,title:"Preview video",instruction:"Play the authorized source video and wait for playback.")
             if downloadAllowed {
                 if let downloaded {
                     Button { preview=PreviewItem(url:downloaded) } label: { Label("Play downloaded video",systemImage:"play.rectangle") }
                     ShareLink(item:downloaded) { Label("Save or share downloaded video",systemImage:"square.and.arrow.up") }
+                        .studioSpotlight("admin.download",when:walkthroughVideo && guide.complete,title:"Download ready",instruction:"The downloaded file passed playback validation.")
                     Button(role:.destructive) { cleanup() } label: { Label("Remove temporary copy",systemImage:"trash") }
                 } else {
                     Button { download() } label: { Label(downloading ? "Downloading…" : "Download video",systemImage:"arrow.down.to.line") }.disabled(downloading)
+                        .studioSpotlight("admin.download",when:walkthroughVideo,title:"Download video",instruction:"Download and verify the authorized media file.")
                 }
             }
             if downloading { ProgressView() }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
-        }.fullScreenCover(item:$preview) { item in URLPreview(url:item.url) }
+        }.fullScreenCover(item:$preview) { item in URLPreview(url:item.url,trackWalkthrough:walkthroughVideo) }
 
     }
     func open() {
@@ -54,6 +59,7 @@ struct MediaActions: View {
                     let tracks=try await asset.loadTracks(withMediaType:.video)
                     guard duration.isFinite,duration>0,!tracks.isEmpty,try await asset.load(.isPlayable) else { throw CompanionError.transfer("The downloaded file is not playable.") }
                     downloaded=file
+                    if walkthroughVideo {guide.record("download-saved",step:"admin.download")}
                 } catch { try? FileManager.default.removeItem(at:dir); throw error }
             } catch { self.error=error.localizedDescription }
         }
@@ -65,6 +71,7 @@ struct MediaActions: View {
 }
 struct SubmissionDetail: View {
     @ObservedObject var store: StudioStore
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     @State private var row: Submission
     @State private var kind: AssetKind = .video
     @State private var subtitleLanguage = "en"
@@ -84,18 +91,28 @@ struct SubmissionDetail: View {
         Form {
             Section {
                 Text(row.title).font(.title2.bold())
+                    .studioSpotlight("admin.review",when:guide.complete,title:"Review submission",instruction:"The authorized submission details are open.")
+                    .studioSpotlight("creator.submit",when:guide.complete,title:"Submission status",instruction:"Your submission was confirmed.")
+                    .studioSpotlight("admin.decision",when:guide.complete,title:"Review confirmed",instruction:"Your review decision was confirmed.")
                 LabeledContent("Status",value:row.status.capitalized); LabeledContent("Type",value:ContentKind(rawValue:row.content_type)?.label ?? row.content_type)
                 LabeledContent("Producer",value:row.producer)
                 if let synopsis=row.synopsis,!synopsis.isEmpty { Text(synopsis) }
                 if let notes=row.admin_notes,!notes.isEmpty { Text("Review notes: "+notes).font(.caption).foregroundStyle(.secondary) }
                 if store.isPublisher && (row.publisher_id == store.identity.account.id || store.identity.role == .superAdmin) {
                     Button("Edit metadata") { edit=true }.disabled(busy)
+                        .studioSpotlight("creator.metadata",when:!edit,title:"Metadata",instruction:"Edit the real title description and genres, then save.")
+                        .studioSpotlight("creator.track-edit",when:!edit,title:"Track and edit",instruction:"Review the current submission status and make an intentional metadata edit.")
                 }
             }
             files
             if store.identity.role == .superAdmin && ["pending","rejected"].contains(row.status) { review }
             if busy { Section { ProgressView(value:progress).tint(accent); Text("Processing…").font(.caption) } }
             if let message { Section { Text(message).font(.callout) } }
+        }.onAppear{
+            guide.record("submission-loaded",step:"admin.review")
+            guide.record("status-loaded",step:"creator.track-edit")
+        }.onChange(of:guide.current?.id) { id in
+            if id=="creator.track-edit" {guide.record("status-loaded",step:"creator.track-edit")}
         }.navigationTitle("Submission").navigationBarTitleDisplayMode(.inline)
             .fileImporter(isPresented:$choosing,allowedContentTypes:kind.types,allowsMultipleSelection:false) { result in
                 switch result { case .success(let urls): if let url=urls.first { attach(url) }; case .failure(let error): message=error.localizedDescription }
@@ -119,20 +136,21 @@ struct SubmissionDetail: View {
                 asset(.video,existing:row.video_path)
                 if let path=row.video_path { MediaActions(api:store.api,identity:store.identity,path:path,downloadAllowed:store.identity.role == .superAdmin) }
                 asset(.trailer,existing:row.trailer_path)
-                if let path=row.trailer_path { MediaActions(api:store.api,identity:store.identity,path:path) }
+                if let path=row.trailer_path { MediaActions(walkthroughVideo:false,api:store.api,identity:store.identity,path:path) }
                 if ownsDraft {
                     Picker("Subtitle language",selection:$subtitleLanguage) { Text("English").tag("en");Text("French").tag("fr");Text("Yoruba").tag("yo");Text("Spanish").tag("es") }
                     asset(.subtitle,existing:row.subtitle_tracks?.first(where:{$0.language == subtitleLanguage})?.path)
                 }
             }
             if ownsDraft {
-                Button("Submit for review") { confirmSubmit=true }
+                Button("Submit for review") { confirmSubmit=true }.studioSpotlight("creator.submit",when:!guide.complete,title:"Submit for review",instruction:"Submit only content you genuinely intend to send. Confirm the existing review dialog.")
                     .disabled(busy || row.poster_path == nil || row.backdrop_path == nil || (row.content_type != "series" && row.video_path == nil))
             }
         }
     }
     @ViewBuilder var review: some View {
         Section("Administrator review") {
+            VStack(alignment:.leading,spacing:12){
             TextField("Review notes / rejection reason",text:$note,axis:.vertical).lineLimit(2...5)
             Button("Approve & publish now") { confirmation = .now }.disabled(busy)
             if row.content_type != "short_clip" {
@@ -141,6 +159,7 @@ struct SubmissionDetail: View {
             }
             Button("Reject submission",role:.destructive){ confirmation = .reject }.disabled(busy || note.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             Text("Rejection preserves the source files. The backend controls publication and parent-series release rules.").font(.caption).foregroundStyle(.secondary)
+            }.studioSpotlight("admin.decision",when:!guide.complete,title:"Review decision",instruction:"Approve or reject only when you intend to make the real moderation decision. You may skip.")
         }
     }
     func asset(_ type:AssetKind,existing:String?) -> some View {
@@ -149,6 +168,9 @@ struct SubmissionDetail: View {
             Spacer()
             if ownsDraft {
                 Button(existing == nil ? "Attach":"Replace") { kind=type; choosing=true }.buttonStyle(.borderless).disabled(busy)
+                    .studioSpotlight("creator.video",when:type == .video,title:"Attach video",instruction:"Choose your real video and wait for the validated upload.")
+                    .studioSpotlight("creator.banners",when:type == .poster && !guide.progress.hasEvidence("poster-validated"),title:"Poster artwork",instruction:"Attach the poster image and wait for upload.")
+                    .studioSpotlight("creator.banners",when:type == .backdrop && guide.progress.hasEvidence("poster-validated"),title:"Backdrop artwork",instruction:"Attach the landscape backdrop and wait for upload.")
             } else { Text(existing == nil ? "Not attached":"Attached").font(.caption).foregroundStyle(.secondary) }
         }
     }
@@ -163,6 +185,9 @@ struct SubmissionDetail: View {
                 let asset=try AssetChoice(url:url,kind:selected)
                 let result=try await store.api.upload(asset,kind:selected,draft:draft,identity:store.identity,subtitleLanguage:language,progress:{value in Task{@MainActor in progress=value}})
                 row=result; store.replace(result); message="\(selected.label) saved to draft."
+                if selected == .video {guide.record("video-validated",step:"creator.video")}
+                if selected == .poster {guide.record("poster-validated",step:"creator.banners")}
+                if selected == .backdrop {guide.record("backdrop-validated",step:"creator.banners")}
             } catch { message=error.localizedDescription }
         }
     }
@@ -170,7 +195,7 @@ struct SubmissionDetail: View {
         busy=true; message=nil
         Task {
             defer { busy=false }
-            do { row=try await store.api.submitForReview(row,identity:store.identity); store.replace(row); message="Review status confirmed: \(row.status)." }
+            do { row=try await store.api.submitForReview(row,identity:store.identity); store.replace(row); message="Review status confirmed: \(row.status).";guide.record("submission-confirmed",step:"creator.submit") }
             catch { message=error.localizedDescription }
         }
     }
@@ -182,7 +207,7 @@ struct SubmissionDetail: View {
                 try await store.api.review(row,approve:action != .reject,release:action == .now ? Date() : action == .schedule ? release:nil,notes:note,identity:store.identity)
                 await store.reload()
                 if let updated=store.submissions.first(where:{$0.id==row.id}) { row=updated }
-                message="Review submitted. Status: \(row.status)."
+                message="Review submitted. Status: \(row.status).";guide.record("decision-confirmed",step:"admin.decision")
             } catch { message=error.localizedDescription }
         }
     }
@@ -192,6 +217,7 @@ struct SubmissionDetail: View {
 }
 struct MetadataEditor: View {
     @ObservedObject var store: StudioStore
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     let submission: String?
     let movie: String?
     @State var initialTitle: String
@@ -199,6 +225,7 @@ struct MetadataEditor: View {
     @State var initialGenres: String
     @State private var busy=false
     @State private var message:String?
+    @State private var initialValues:[String]=[]
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         Form {
@@ -206,27 +233,34 @@ struct MetadataEditor: View {
             TextField("Synopsis",text:$initialSynopsis,axis:.vertical).lineLimit(4...8)
             TextField("Genres",text:$initialGenres)
             Button("Save changes") {
-                busy=true; Task { defer { busy=false }; do { try await store.api.editMetadata(submission:submission,movie:movie,title:initialTitle,synopsis:initialSynopsis,genres:initialGenres,identity:store.identity); await store.reload(); dismiss() } catch { message=error.localizedDescription } }
-            }.disabled(busy || initialTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                busy=true; Task { defer { busy=false }; do { try await store.api.editMetadata(submission:submission,movie:movie,title:initialTitle,synopsis:initialSynopsis,genres:initialGenres,identity:store.identity); await store.reload(); guide.record("metadata-validated",step:"creator.metadata");guide.record("edit-saved",step:"creator.track-edit");guide.record("edit-saved",step:"admin.edit"); dismiss() } catch { message=error.localizedDescription } }
+            }.disabled(busy || initialTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || (["creator.metadata","creator.track-edit","admin.edit"].contains(guide.current?.id ?? "") && initialValues == [initialTitle,initialSynopsis,initialGenres]) || (guide.current?.id=="creator.metadata" && (initialSynopsis.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || initialGenres.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)))
             if let message { Text(message).foregroundStyle(.red) }
-        }.navigationTitle("Edit content").toolbar{ToolbarItem(placement:.cancellationAction){Button("Close"){dismiss()}}}
+        }.onAppear{if initialValues.isEmpty{initialValues=[initialTitle,initialSynopsis,initialGenres]}}.navigationTitle("Edit content").toolbar{ToolbarItem(placement:.cancellationAction){Button("Close"){dismiss()}}}
     }
 }
 struct LibraryView: View {
     @ObservedObject var store: StudioStore
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     @State private var query=""
     var body: some View {
         List {
+            if guide.current?.id=="admin.content" {
+                Button("Refresh catalogue") {Task{await store.reload();if store.error==nil{guide.record("content-loaded",step:"admin.content")}}}.disabled(store.busy)
+                    .studioSpotlight("admin.content",title:"Catalogue management",instruction:"Load real accessible catalogue data.")
+            }
             ForEach(store.library.filter{query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)}) { row in
                 NavigationLink { LibraryDetail(store:store,initial:row) } label: {
                     VStack(alignment:.leading,spacing:5) { Text(row.title).font(.headline); Text("\(row.content_type) • \(row.publicationLabel)").font(.caption).foregroundStyle(.secondary) }
-                }
+                }.studioSpotlight("admin.publish",when:row.id==store.library.first?.id,title:"Publication",instruction:"Open a title you intend to publish or unpublish.")
+                    .studioSpotlight("admin.edit",when:row.id==store.library.first?.id,title:"Edit content",instruction:"Open a title to edit its metadata.")
             }
         }.navigationTitle("Library").searchable(text:$query).refreshable{await store.reload()}
     }
 }
 struct LibraryDetail: View {
     @ObservedObject var store: StudioStore
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     @State private var row:PublishedTitle
     @State private var confirmValue:Bool?
     @State private var edit=false
@@ -240,12 +274,12 @@ struct LibraryDetail: View {
             }
             Section("Engagement") { LabeledContent("Views",value:String(row.views_count ?? 0));LabeledContent("Likes",value:String(row.likes_count ?? 0));LabeledContent("Downloads",value:String(row.downloads_count ?? 0)) }
             if let path=row.video_path { Section("Video"){MediaActions(api:store.api,identity:store.identity,path:path,downloadAllowed:store.identity.role == .superAdmin)} }
-            if let path=row.trailer_path { Section("Trailer"){MediaActions(api:store.api,identity:store.identity,path:path)} }
+            if let path=row.trailer_path { Section("Trailer"){MediaActions(walkthroughVideo:false,api:store.api,identity:store.identity,path:path)} }
             Section("Manage content") {
-                Button("Edit metadata"){edit=true}
+                Button("Edit metadata"){edit=true}.studioSpotlight("admin.edit",when:!edit,title:"Edit metadata",instruction:"Edit and save real title metadata.")
                 if store.identity.role == .superAdmin {
-                    if !row.is_published || row.scheduled { Button("Publish now"){confirmValue=true}.disabled(busy) }
-                    if row.is_published { Button("Unpublish",role:.destructive){confirmValue=false}.disabled(busy) }
+                    if !row.is_published || row.scheduled { Button("Publish now"){confirmValue=true}.disabled(busy).studioSpotlight("admin.publish",title:"Publish content",instruction:"Confirm publication only if intended. You may skip this guide.") }
+                    if row.is_published { Button("Unpublish",role:.destructive){confirmValue=false}.disabled(busy).studioSpotlight("admin.publish",title:"Unpublish content",instruction:"Confirm unpublication only if intended. You may skip this guide.") }
                 }
             }
             if let message { Text(message) }
@@ -254,6 +288,6 @@ struct LibraryDetail: View {
         }.sheet(isPresented:$edit){NavigationStack{MetadataEditor(store:store,submission:nil,movie:row.id,initialTitle:row.title,initialSynopsis:row.synopsis ?? "",initialGenres:row.genres?.joined(separator:", ") ?? "")}}
     }
     func publish(_ value:Bool){
-        confirmValue=nil;busy=true;Task{defer{busy=false};do{try await store.api.publish(row,value:value,identity:store.identity);await store.reload();if let updated=store.library.first(where:{$0.id==row.id}){row=updated};message="Publication request confirmed."}catch{message=error.localizedDescription}}
+        confirmValue=nil;busy=true;Task{defer{busy=false};do{try await store.api.publish(row,value:value,identity:store.identity);await store.reload();if let updated=store.library.first(where:{$0.id==row.id}){row=updated};message="Publication request confirmed.";guide.record("publication-confirmed",step:"admin.publish")}catch{message=error.localizedDescription}}
     }
 }

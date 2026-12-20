@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import AVFoundation
 import UniformTypeIdentifiers
 
@@ -17,6 +18,7 @@ import UniformTypeIdentifiers
 @MainActor final class StudioStore: ObservableObject {
     let api: Backend
     let identity: Identity
+    let guide: WalkthroughCoordinator
     @Published var submissions: [Submission] = []
     @Published var library: [PublishedTitle] = []
     @Published var notifications: [StudioNotice] = []
@@ -24,7 +26,11 @@ import UniformTypeIdentifiers
     @Published var courses: [StudioCourse] = []
     @Published var error: String?
     @Published var busy = false
-    init(api: Backend, identity: Identity) { self.api = api; self.identity = identity }
+    init(api: Backend, identity: Identity) {
+        self.api=api;self.identity=identity
+        guide=WalkthroughCoordinator(account:identity.account.id,role:"studio."+identity.role.rawValue,
+            steps:identity.role == .creator ? StudioWalkthrough.creator : identity.role == .superAdmin ? StudioWalkthrough.admin : [],skippable:true)
+    }
     func reload() async {
         guard !busy else { return }
         busy = true; error = nil; defer { busy = false }
@@ -49,24 +55,51 @@ import UniformTypeIdentifiers
 struct StudioTabs: View {
     @ObservedObject var account: AccountStore
     @StateObject private var store: StudioStore
+    @State private var selected=0
+    @State private var libraryEpoch=0
+    @State private var submissionsEpoch=0
+    @State private var profileEpoch=0
+    private var guide:WalkthroughCoordinator {store.guide}
+    private func routeGuide(){
+        guard let id=guide.current?.id else{return}
+        switch id {
+        case "creator.dashboard","admin.dashboard":selected=0
+        case "creator.my-content","admin.review":selected=1;submissionsEpoch+=1
+        case "creator.create","creator.type","creator.video","creator.banners","creator.metadata","creator.submit","creator.track-edit":selected=2
+        case "admin.content","admin.publish":selected=3;libraryEpoch+=1
+        case "admin.edit":selected=3
+        case "admin.preview","admin.download","admin.decision":selected=1
+        case "admin.creators","admin.analytics":selected=4;profileEpoch+=1
+        default:break
+        }
+    }
     init(account: AccountStore, identity: Identity) {
         self.account = account
         _store = StateObject(wrappedValue:StudioStore(api:account.api,identity:identity))
     }
     var body: some View {
-        TabView {
-            NavigationStack { StudioHome(store:store) }.tabItem { Label("Home",systemImage:"house.fill") }
-            NavigationStack { SubmissionList(store:store) }.tabItem { Label(store.identity.role == .creator ? "Submissions":"Reviews",systemImage:"film.stack") }
-            if store.isPublisher { NavigationStack { NewDraftView(store:store) }.tabItem { Label("Create",systemImage:"plus.circle.fill") } }
-            if store.identity.role != .moderator { NavigationStack { LibraryView(store:store) }.tabItem { Label("Library",systemImage:"rectangle.stack") } }
-            NavigationStack { StudioProfile(store:store,account:account) }.tabItem { Label("Profile",systemImage:"person.crop.circle") }
-        }.task { await store.reload() }.alert("OAFLIX Studio",isPresented: Binding(get:{ store.error != nil },set:{ if !$0 { store.error = nil } })) {
+        TabView(selection:$selected) {
+            NavigationStack { StudioHome(store:store) }.tabItem { Label("Home",systemImage:"house.fill") }.tag(0)
+            NavigationStack { SubmissionList(store:store) }.id(submissionsEpoch).tabItem { Label(store.identity.role == .creator ? "Submissions":"Reviews",systemImage:"film.stack") }.tag(1)
+            if store.isPublisher { NavigationStack { NewDraftView(store:store) }.tabItem { Label("Create",systemImage:"plus.circle.fill") }.tag(2) }
+            if store.identity.role != .moderator { NavigationStack { LibraryView(store:store) }.id(libraryEpoch).tabItem { Label("Library",systemImage:"rectangle.stack") }.tag(3) }
+            NavigationStack { StudioProfile(store:store,account:account) }.id(profileEpoch).tabItem { Label("Profile",systemImage:"person.crop.circle") }.tag(4)
+        }.environmentObject(guide)
+            .safeAreaInset(edge:.top,spacing:0) {
+                if guide.current != nil {
+                    HStack { Text("Walkthrough · \(guide.number) of \(guide.total)").font(.caption);Spacer();Button("Skip walkthrough"){guide.skip()}.font(.caption) }.padding(8).background(canvas)
+                }
+            }
+            .task { await store.reload();routeGuide() }
+            .onReceive(guide.$progress.map{$0.current?.id}.removeDuplicates()){_ in DispatchQueue.main.async{routeGuide()}}
+            .alert("OAFLIX Studio",isPresented: Binding(get:{ store.error != nil },set:{ if !$0 { store.error = nil } })) {
             Button("OK") { store.error = nil }
         } message: { Text(store.error ?? "") }
     }
 }
 struct StudioHome: View {
     @ObservedObject var store: StudioStore
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18) {
@@ -77,6 +110,13 @@ struct StudioHome: View {
                     NavigationLink { NotificationsView(store:store) } label: { Image(systemName:"bell").font(.title2).overlay(alignment:.topTrailing) { if store.notifications.contains(where:{$0.read_at == nil}) { Circle().fill(accent).frame(width:8,height:8) } } }
                 }
                 Text("Your dashboard").font(.largeTitle.bold())
+                if ["creator.dashboard","admin.dashboard"].contains(guide.current?.id ?? "") {
+                    Button("Refresh dashboard") {
+                        Task { await store.reload(); if store.error==nil,let id=guide.current?.id { guide.record("dashboard-opened",step:id) } }
+                    }.disabled(store.busy)
+                        .studioSpotlight("creator.dashboard",title:"Dashboard",instruction:"Refresh your real dashboard totals.")
+                        .studioSpotlight("admin.dashboard",title:"Admin dashboard",instruction:"Refresh the admin dashboard totals.")
+                }
                 LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:12) {
                     metric("Drafts",store.submissions.filter{$0.status=="draft"}.count,"square.and.pencil")
                     metric("Awaiting review",store.submissions.filter{$0.status=="pending"}.count,"clock")
@@ -116,6 +156,7 @@ struct SubmissionRow: View {
 }
 struct SubmissionList: View {
     @ObservedObject var store: StudioStore
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     @State private var filter = "All"
     @State private var query = ""
     var filtered: [Submission] {
@@ -124,21 +165,45 @@ struct SubmissionList: View {
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
+                if guide.current?.id=="creator.my-content" {
+                    Button("Refresh my submissions"){Task{await store.reload();if store.error==nil{guide.record("own-content-loaded",step:"creator.my-content")}}}
+                        .disabled(store.busy)
+                        .studioSpotlight("creator.my-content",title:"My submissions",instruction:"Load the actual list of your submissions.")
+                }
                 GuidedFeature(id: "filter-submissions", title: "Filter submissions", detail: "Status filters narrow the accessible list without altering any submission.", instruction: "Choose a different status in the highlighted picker.", token: filter) {
                     Picker("Status",selection:$filter) { ForEach(["All","Draft","Pending","Approved","Rejected"],id:\.self) { Text($0).tag($0) } }.pickerStyle(.menu)
                 }
                 if filtered.isEmpty { Text("No matching submissions.").foregroundStyle(.secondary).padding() }
-                ForEach(filtered) { row in NavigationLink { SubmissionDetail(store:store,initial:row) } label: { SubmissionRow(row:row) }.buttonStyle(.plain) }
+                ForEach(filtered) { row in NavigationLink { SubmissionDetail(store:store,initial:row) } label: { SubmissionRow(row:row) }.buttonStyle(.plain)
+                    .studioSpotlight("admin.review",when:row.id==filtered.first?.id && !guide.complete,title:"Review submission",instruction:"Open a real submitted title to inspect it.")
+                    .studioSpotlight("admin.preview",when:row.id==filtered.first(where:{$0.video_path != nil})?.id,title:"Find video",instruction:"Open a submission with a video.")
+                    .studioSpotlight("admin.download",when:row.id==filtered.first(where:{$0.video_path != nil})?.id,title:"Find video",instruction:"Open a submission with a video to download.")
+                    .studioSpotlight("admin.decision",when:row.id==filtered.first(where:{["pending","rejected"].contains($0.status)})?.id,title:"Review queue",instruction:"Open a pending submission you are authorized to review.")
+                }
             }.padding()
         }.background(canvas).navigationTitle(store.identity.role == .creator ? "My submissions":"Reviews").searchable(text:$query).refreshable { await store.reload() }
     }
 }
 struct NewDraftView: View {
     @ObservedObject var store: StudioStore
-    @State private var input = DraftInput()
+    @EnvironmentObject private var guide:WalkthroughCoordinator
+    @State private var input:DraftInput
+    @State private var practiceDraftID:String?
+    private var localDraftKey:String {"oaflix.studio.localdraft."+store.identity.account.id}
+    private var practiceIDKey:String {"oaflix.studio.guidedDraft."+store.identity.account.id}
     @State private var created: Submission?
     @State private var saving = false
     @State private var error: String?
+    init(store:StudioStore) {
+        self.store=store
+        let key="oaflix.studio.localdraft."+store.identity.account.id
+        let saved=UserDefaults.standard.data(forKey:key).flatMap{try? JSONDecoder().decode(DraftInput.self,from:$0)}
+        _input=State(initialValue:saved ?? DraftInput())
+        _practiceDraftID=State(initialValue:UserDefaults.standard.string(forKey:"oaflix.studio.guidedDraft."+store.identity.account.id))
+    }
+    private func persistLocalDraft(){
+        if let data=try? JSONEncoder().encode(input){UserDefaults.standard.set(data,forKey:localDraftKey)}
+    }
     var parents: [ParentChoice] {
         if input.kind == .episode {
             let published = store.library.filter{$0.content_type=="series" && $0.is_published}.map{ParentChoice(id:$0.id,title:$0.title,draft:false)}
@@ -149,9 +214,21 @@ struct NewDraftView: View {
     }
     var body: some View {
         Form {
+            if guide.current?.id=="creator.create" {
+                Section {
+                    Button("Start a new draft") {
+                        persistLocalDraft()
+                        guide.record("draft-created",step:"creator.create")
+                    }.studioSpotlight("creator.create",title:"New draft",instruction:"Start the editable draft form. No submission is sent until you explicitly save and submit.")
+                }
+            }
+            if let id=practiceDraftID, let row=store.submissions.first(where:{$0.id==id}), ["creator.video","creator.banners","creator.metadata","creator.submit","creator.track-edit"].contains(guide.current?.id ?? "") {
+                Button("Resume practice draft"){created=row}
+                    .studioSpotlight(guide.current?.id ?? "",title:"Resume saved draft",instruction:"Open the actual saved submission to continue this guide.")
+            }
             Section("Content type") {
                 GuidedFeature(id: "draft-type", title: "Content type", detail: "Choose the kind of content you intend to create. Series and episode types use different metadata.", instruction: "Choose a different type in the highlighted picker.", token: String(describing: input.kind)) {
-                    Picker("Type",selection:$input.kind) { ForEach(ContentKind.allCases) { Text($0.label).tag($0) } }
+                    Picker("Type",selection:$input.kind) { ForEach(ContentKind.allCases) { Text($0.label).tag($0) } }.studioSpotlight("creator.type",title:"Content type",instruction:"Choose the content type for the draft. Choose Movie or another type with a video to practise media upload.")
                 }
                 if input.kind == .series { Stepper("Seasons: \(input.seasonCount)",value:$input.seasonCount,in:1...100) }
                 if input.kind.needsParent {
@@ -165,6 +242,9 @@ struct NewDraftView: View {
                 if input.kind == .moviePart { Stepper("Part \(input.part)",value:$input.part,in:1...100) }
             }
             Section("Metadata") {
+                if guide.current?.id=="creator.video" && created==nil {
+                    Text("Enter the real title and producer, then create the draft to attach your own video. Nothing will be submitted automatically.").font(.caption).foregroundStyle(.secondary)
+                }
                 GuidedFeature(id: "draft-title", title: "Title metadata", detail: "Enter the real title of your movie, series or episode. This only edits your draft until you explicitly save.", instruction: "Enter or change the title in the highlighted field.", token: input.title.isEmpty ? nil : input.title) {
                     TextField("Title",text:$input.title)
                 }
@@ -183,7 +263,8 @@ struct NewDraftView: View {
                 Button { save() } label: { HStack { if saving { ProgressView() }; Text("Create draft & attach files") } }.disabled(saving || input.title.isEmpty || input.producer.isEmpty)
                 if let error { Text(error).foregroundStyle(.red).font(.caption) }
             }
-        }.navigationTitle("Create content").onChange(of:input.kind){_ in input.parent=nil}
+        }.navigationTitle("Create content").onChange(of:input.kind){_ in input.parent=nil;guide.record("type-selected",step:"creator.type")}
+            .onChange(of:input){_ in persistLocalDraft()}
             .sheet(item:$created,onDismiss:{ Task { await store.reload() } }) { row in NavigationStack { SubmissionDetail(store:store,initial:row) } }
     }
     func save() {
@@ -193,7 +274,9 @@ struct NewDraftView: View {
         Task {
             defer { saving=false }
             do {
-                let row=try await store.api.createDraft(draft,identity:store.identity); store.replace(row); created=row; input=DraftInput()
+                let row=try await store.api.createDraft(draft,identity:store.identity); store.replace(row); created=row
+                if guide.current != nil {practiceDraftID=row.id;UserDefaults.standard.set(row.id,forKey:practiceIDKey)}
+                input=DraftInput();UserDefaults.standard.removeObject(forKey:localDraftKey)
             } catch { self.error=error.localizedDescription }
         }
     }

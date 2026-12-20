@@ -70,6 +70,8 @@ struct Panel<Content: View>: View {
 }
 struct URLPreview: View {
     let url: URL
+    var trackWalkthrough=false
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
     @State private var captured = UIScreen.main.isCaptured
@@ -78,11 +80,14 @@ struct URLPreview: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 if captured { Text("Playback paused while screen capture is active.").foregroundStyle(.white).padding() }
-                else if let player { VideoPlayer(player: player).ignoresSafeArea(edges:.bottom) }
+                else if let player { VideoPlayer(player: player).ignoresSafeArea(edges:.bottom).studioSpotlight("admin.preview",when:trackWalkthrough,title:"Preview playback",instruction:"Wait until the actual video is playing.") }
                 else { ProgressView() }
             }.navigationTitle("Preview").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Close") { dismiss() } } }
-        }.onAppear { let p = AVPlayer(url:url); player = p; if !captured { p.play() } }
+        }.onReceive(Timer.publish(every:0.3,on:.main,in:.common).autoconnect()) { _ in
+            if trackWalkthrough && !captured && player?.timeControlStatus == .playing {guide.record("preview-playing",step:"admin.preview")}
+        }.onChange(of:guide.current?.id) {id in if trackWalkthrough && id=="admin.download" {dismiss()} }
+        .onAppear { let p = AVPlayer(url:url); player = p; if !captured { p.play() } }
             .onDisappear { player?.pause(); player = nil }
             .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
                 captured = UIScreen.main.isCaptured; if captured { player?.pause() }

@@ -97,6 +97,7 @@ struct StudioAnalyticsView:View{
     }
 }
 struct StudioProfile: View {
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     @ObservedObject var store: StudioStore
     @ObservedObject var account: AccountStore
     @State private var confirming=false
@@ -110,12 +111,20 @@ struct StudioProfile: View {
             }
             Section("Studio") {
                 NavigationLink { NotificationsView(store:store) } label:{Label("Notifications",systemImage:"bell")}
-                NavigationLink { StudioAnalyticsView(store:store) } label:{Label("Analytics",systemImage:"chart.bar")}
+                if store.identity.role == .superAdmin {
+                    NavigationLink { AdminCreatorsView(store:store) } label:{Label("Creator management",systemImage:"person.2")}
+                        .studioSpotlight("admin.creators",when:!guide.complete,title:"Creator management",instruction:"Open the authorized Studio membership roster.")
+                    NavigationLink { AdminAudienceView(store:store) } label:{Label("Audience analytics",systemImage:"chart.bar")}
+                        .studioSpotlight("admin.analytics",when:!guide.complete,title:"Platform analytics",instruction:"Open the platform view-event report.")
+                } else {
+                    NavigationLink { StudioAnalyticsView(store:store) } label:{Label("Analytics",systemImage:"chart.bar")}
+                }
                 NavigationLink { LearnView(store:store) } label:{Label("Learn",systemImage:"graduationcap")}
                 if store.identity.role == .superAdmin { NavigationLink { TrailerQueue(store:store) } label:{Label("Trailer reviews",systemImage:"film") } }
                 Link(destination:URL(string:"https://oaflixstudio.pages.dev")!){Label("Studio website",systemImage:"globe")}
             }
             Section("Help Centre") {
+                if store.identity.role != .moderator { Button("Replay interactive walkthrough"){guide.replay()} }
                 NavigationLink {
                     FeatureHelpCentre(topics: (store.isPublisher ? [
                         ("Create a draft", "Open Create, choose the content type, and enter the real title, producer and metadata. The local Help links highlight the type and title controls."),

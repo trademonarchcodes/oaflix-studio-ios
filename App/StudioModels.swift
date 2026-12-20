@@ -76,8 +76,8 @@ enum ReleasePolicy {
 struct StudioNotice: Decodable, Identifiable { let id: String; let title: String; let body: String; let created_at: String; let read_at: String? }
 struct TrailerReview: Decodable, Identifiable { let id: String; let title: String; let trailer_path: String; let status: String }
 struct StudioCourse: Decodable, Identifiable { let id: String; let title: String; let description: String?; let level: String?; let status: String }
-struct ParentChoice: Identifiable, Hashable { let id: String; let title: String; let draft: Bool }
-struct DraftInput {
+struct ParentChoice: Identifiable, Hashable, Codable { let id: String; let title: String; let draft: Bool }
+struct DraftInput:Codable,Equatable {
     var kind: ContentKind = .movie
     var title = ""
     var producer = ""
