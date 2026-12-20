@@ -79,6 +79,10 @@ struct StudioTabs: View {
         _store = StateObject(wrappedValue:StudioStore(api:account.api,identity:identity))
     }
     var body: some View {
+        FirstRunGate(account: store.identity.account.id, role: "studio." + store.identity.role.rawValue,
+                     guide: guide, onFinish: {
+                         selected=0; libraryEpoch+=1; submissionsEpoch+=1; profileEpoch+=1
+                     }) {
         TabView(selection:$selected) {
             NavigationStack { StudioHome(store:store) }.tabItem { Label("Home",systemImage:"house.fill") }.tag(0)
             NavigationStack { SubmissionList(store:store) }.id(submissionsEpoch).tabItem { Label(store.identity.role == .creator ? "Submissions":"Reviews",systemImage:"film.stack") }.tag(1)
@@ -96,6 +100,7 @@ struct StudioTabs: View {
             .alert("OAFLIX Studio",isPresented: Binding(get:{ store.error != nil },set:{ if !$0 { store.error = nil } })) {
             Button("OK") { store.error = nil }
         } message: { Text(store.error ?? "") }
+        }
     }
 }
 struct StudioHome: View {
