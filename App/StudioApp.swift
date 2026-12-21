@@ -15,6 +15,7 @@ import UniformTypeIdentifiers
         }
     }
 }
+struct StudioSubmissionReceipt: Identifiable { let id=UUID();let title:String }
 @MainActor final class StudioStore: ObservableObject {
     let api: Backend
     let identity: Identity
@@ -26,6 +27,7 @@ import UniformTypeIdentifiers
     @Published var courses: [StudioCourse] = []
     @Published var error: String?
     @Published var busy = false
+    @Published var submissionReceipt:StudioSubmissionReceipt?
     init(api: Backend, identity: Identity) {
         self.api=api;self.identity=identity
         guide=WalkthroughCoordinator(account:identity.account.id,role:"studio."+identity.role.rawValue,
@@ -61,11 +63,12 @@ struct StudioTabs: View {
     @State private var profileEpoch=0
     private var guide:WalkthroughCoordinator {store.guide}
     private func routeGuide(){
-        guard let id=guide.current?.id else{return}
+        guard guide.active,!guide.complete,let id=guide.current?.id else{return}
         switch id {
         case "creator.dashboard","admin.dashboard":selected=0
         case "creator.my-content","admin.review":selected=1;submissionsEpoch+=1
-        case "creator.create","creator.type","creator.video","creator.banners","creator.metadata","creator.submit","creator.track-edit":selected=2
+        case "creator.create","creator.type","creator.video","creator.banners","creator.metadata","creator.submit":selected=2
+        case "creator.track-edit":selected=1;submissionsEpoch+=1
         case "admin.content","admin.publish":selected=3;libraryEpoch+=1
         case "admin.edit":selected=3
         case "admin.preview","admin.download","admin.decision":selected=1
@@ -90,13 +93,13 @@ struct StudioTabs: View {
             if store.identity.role != .moderator { NavigationStack { LibraryView(store:store) }.id(libraryEpoch).tabItem { Label("Library",systemImage:"rectangle.stack") }.tag(3) }
             NavigationStack { StudioProfile(store:store,account:account) }.id(profileEpoch).tabItem { Label("Profile",systemImage:"person.crop.circle") }.tag(4)
         }.environmentObject(guide)
-            .safeAreaInset(edge:.top,spacing:0) {
-                if guide.current != nil {
-                    HStack { Text("Walkthrough · \(guide.number) of \(guide.total)").font(.caption);Spacer();Button("Skip walkthrough"){guide.skip()}.font(.caption) }.padding(8).background(canvas)
-                }
-            }
+            .safeAreaInset(edge:.top,spacing:0) { StudioGuideBar(guide:guide) }
             .task { await store.reload();routeGuide() }
             .onReceive(guide.$progress.map{$0.current?.id}.removeDuplicates()){_ in DispatchQueue.main.async{routeGuide()}}
+            .onReceive(guide.$findRequest.dropFirst()){_ in DispatchQueue.main.async{routeGuide()}}
+            .onReceive(store.$submissionReceipt.compactMap{$0}.map{$0.id}.removeDuplicates()){_ in
+                DispatchQueue.main.async { selected=1;submissionsEpoch+=1 }
+            }
             .alert("OAFLIX Studio",isPresented: Binding(get:{ store.error != nil },set:{ if !$0 { store.error = nil } })) {
             Button("OK") { store.error = nil }
         } message: { Text(store.error ?? "") }
@@ -173,6 +176,13 @@ struct SubmissionList: View {
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
+                if let receipt=store.submissionReceipt {
+                    Panel {
+                        Label("Submission successful",systemImage:"checkmark.circle.fill").font(.headline).foregroundStyle(.green)
+                        Text(receipt.title+" was submitted successfully. Track its current review status below.").font(.subheadline)
+                        Button("Dismiss"){store.submissionReceipt=nil}.buttonStyle(.bordered)
+                    }.accessibilityElement(children:.contain)
+                }
                 if guide.current?.id=="creator.my-content" {
                     Button("Refresh my submissions"){Task{await store.reload();if store.error==nil{guide.record("own-content-loaded",step:"creator.my-content")}}}
                         .disabled(store.busy)
@@ -248,6 +258,12 @@ struct NewDraftView: View {
                     TextField("Episode title",text:$input.episodeTitle)
                 }
                 if input.kind == .moviePart { Stepper("Part \(input.part)",value:$input.part,in:1...100) }
+                if guide.current?.id=="creator.type" {
+                    Button("Confirm content type") {
+                        guard !input.kind.needsParent || input.parent != nil else { error="Choose an existing parent title."; return }
+                        persistLocalDraft();guide.record("type-selected",step:"creator.type")
+                    }.studioSpotlight("creator.type",title:"Confirm content type",instruction:"Choose your type and parent, if required, then confirm.")
+                }
             }
             Section("Metadata") {
                 if guide.current?.id=="creator.video" && created==nil {
@@ -261,6 +277,15 @@ struct NewDraftView: View {
                 TextField("Genres (comma separated)",text:$input.genreText)
                 TextField("Age rating",text:$input.rating)
                 TextField("Content warnings (comma separated)",text:$input.warnings)
+                if guide.current?.id=="creator.metadata" {
+                    Button("Validate title details") {
+                        guard !input.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                              !input.producer.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                              !input.synopsis.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                              !DraftInput.tags(input.genreText).isEmpty else {error="Enter title, producer, synopsis and at least one genre.";return}
+                        persistLocalDraft();guide.record("metadata-validated",step:"creator.metadata")
+                    }.studioSpotlight("creator.metadata",title:"Validate title details",instruction:"Fill in title, producer, synopsis and genre above, then validate.")
+                }
             }
             Section("Requested release") {
                 Toggle("Request a release date",isOn:$input.schedule)
@@ -272,14 +297,16 @@ struct NewDraftView: View {
             }
             Section {
                 Button { save() } label: { HStack { if saving { ProgressView() }; Text("Create draft & attach files") } }.disabled(saving || input.title.isEmpty || input.producer.isEmpty)
+                    .studioSpotlight("creator.banners",when:!store.submissions.contains{$0.id==practiceDraftID},title:"Create a draft",instruction:"Save your title before attaching both images.")
+                    .studioSpotlight("creator.video",when:!store.submissions.contains{$0.id==practiceDraftID},title:"Create a draft",instruction:"Save your title before attaching the main video.")
                 if let error { Text(error).foregroundStyle(.red).font(.caption) }
             }
-        }.navigationTitle("Create content").onChange(of:input.kind){_ in input.parent=nil;guide.record("type-selected",step:"creator.type")}
+        }.navigationTitle("Create content").onChange(of:input.kind){_ in input.parent=nil}
             .onChange(of:input.schedule){enabled in
                 if enabled && input.release < ReleasePolicy.pickerMinimum() { input.release=ReleasePolicy.pickerMinimum() }
             }
             .onChange(of:input){_ in persistLocalDraft()}
-            .sheet(item:$created,onDismiss:{ Task { await store.reload() } }) { row in NavigationStack { SubmissionDetail(store:store,initial:row) } }
+            .sheet(item:$created,onDismiss:{ Task { await store.reload() } }) { row in NavigationStack { SubmissionDetail(store:store,initial:row,showsGuideBar:true) } }
     }
     func save() {
         guard !saving else { return }
