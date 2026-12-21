@@ -10,11 +10,13 @@ struct SpotlightAnchor: UIViewRepresentable {
     let instruction: String
     var skip: (() -> Void)? = nil
     var mandatory = false
+    var passThroughOutsidePanel = false
+    var skipLabel = "Skip walkthrough"
     let close: () -> Void
 
     func makeUIView(context: Context) -> AnchorView { AnchorView() }
     func updateUIView(_ view: AnchorView, context: Context) {
-        view.configure(active: active, completed: completed, title: title, instruction: instruction, mandatory: mandatory, skip: skip, close: close)
+        view.configure(active: active, completed: completed, title: title, instruction: instruction, mandatory: mandatory, skip: skip, passThrough:passThroughOutsidePanel, skipLabel:skipLabel, close: close)
     }
     static func dismantleUIView(_ uiView: AnchorView, coordinator: ()) { uiView.removeOverlay() }
 
@@ -27,10 +29,12 @@ struct SpotlightAnchor: UIViewRepresentable {
         private var close: () -> Void = {}
         private var mandatory = false
         private var skip: (() -> Void)?
+        private var passThrough=false
+        private var skipLabel="Skip walkthrough"
         override init(frame: CGRect) { super.init(frame: frame); isUserInteractionEnabled = false; backgroundColor = .clear }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-        func configure(active: Bool, completed: Bool, title: String, instruction: String, mandatory: Bool, skip: (() -> Void)?, close: @escaping () -> Void) {
-            self.active = active; self.completed = completed; self.title = title; self.instruction = instruction; self.close = close; self.mandatory = mandatory; self.skip = skip
+        func configure(active: Bool, completed: Bool, title: String, instruction: String, mandatory: Bool, skip: (() -> Void)?, passThrough:Bool=false, skipLabel:String="Skip walkthrough", close: @escaping () -> Void) {
+            self.active = active; self.completed = completed; self.title = title; self.instruction = instruction; self.close = close; self.mandatory = mandatory; self.skip = skip;self.passThrough=passThrough;self.skipLabel=skipLabel
             refreshOverlay()
         }
         override func didMoveToWindow() { super.didMoveToWindow(); refreshOverlay() }
@@ -52,7 +56,7 @@ struct SpotlightAnchor: UIViewRepresentable {
                 host.addSubview(new)
                 overlay = new
             }
-            overlay?.update(anchor: self, title: title, instruction: instruction, completed: completed, mandatory: mandatory, skip: skip, close: close)
+            overlay?.update(anchor: self, title: title, instruction: instruction, completed: completed, mandatory: mandatory, skip: skip, passThrough:passThrough, skipLabel:skipLabel, close: close)
         }
     }
 }
@@ -71,6 +75,7 @@ private final class SpotlightOverlay: UIView {
     private let skipButton = UIButton(type: .system)
     private var geometryLink:CADisplayLink?
     private var skip: (() -> Void)?
+    private var passThrough=false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -111,8 +116,10 @@ private final class SpotlightOverlay: UIView {
     @objc private func refreshGeometry(){setNeedsLayout()}
     @objc private func closeTapped() { close() }
     @objc private func skipTapped() { skip?() }
-    func update(anchor: UIView, title: String, instruction: String, completed: Bool, mandatory: Bool, skip: (() -> Void)?, close: @escaping () -> Void) {
-        self.anchor = anchor; self.done = completed; self.close = close; self.skip = skip
+    func update(anchor: UIView, title: String, instruction: String, completed: Bool, mandatory: Bool, skip: (() -> Void)?, passThrough:Bool, skipLabel:String, close: @escaping () -> Void) {
+        self.anchor = anchor; self.done = completed; self.close = close; self.skip = skip;self.passThrough=passThrough
+        dim.fillColor=UIColor.black.withAlphaComponent(passThrough ? 0.52 : 0.85).cgColor
+        skipButton.setTitle(skipLabel,for:.normal)
         heading.text = title
         message.text = completed ? "Action completed. Continue when you're ready." : instruction
         button.setTitle(completed ? "Continue" : "Stop practice", for: .normal)
@@ -133,6 +140,14 @@ private final class SpotlightOverlay: UIView {
             return rect
         } ?? .zero
         hole = target.isNull || target.isEmpty ? .zero : target
+        // When multiple anchors are mounted, only the top visible guided overlay draws.
+        // Offscreen anchors never darken an entire screen or intercept input.
+        var covered=false
+        if passThrough, let siblings=superview?.subviews, let idx=siblings.firstIndex(where:{$0===self}) {
+            covered=siblings.dropFirst(idx+1).compactMap{$0 as? SpotlightOverlay}.contains{$0.passThrough && !$0.hole.isEmpty}
+        }
+        let suppressed=passThrough && (hole.isEmpty || covered)
+        panel.isHidden=suppressed;dim.isHidden=suppressed;border.isHidden=suppressed
         let path = UIBezierPath(rect: bounds)
         if !hole.isEmpty { path.append(UIBezierPath(rect: hole)) }
         dim.frame = bounds; dim.path = path.cgPath
@@ -155,7 +170,8 @@ private final class SpotlightOverlay: UIView {
     }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard bounds.contains(point) else { return nil }
-        if panel.frame.contains(point) { return panel.hitTest(convert(point, to: panel), with: event) ?? panel }
+        if !panel.isHidden && panel.frame.contains(point) { return panel.hitTest(convert(point, to: panel), with: event) ?? panel }
+        if passThrough { return nil }
         if !done && (hole.isEmpty || hole.contains(point)) { return nil }
         return self
     }
