@@ -124,7 +124,10 @@ struct StudioProfile: View {
                 Link(destination:URL(string:"https://oaflixstudio.pages.dev")!){Label("Studio website",systemImage:"globe")}
             }
             Section("Help Centre") {
-                if store.identity.role != .moderator { Button("Replay interactive walkthrough"){guide.replay()} }
+                if store.identity.role != .moderator {
+                    if guide.paused { Button("Resume saved walkthrough"){guide.resume()} }
+                    NavigationLink {StudioGuideOptions(guide:guide)} label:{Label("Guide progress & options",systemImage:"list.bullet.rectangle")}
+                }
                 NavigationLink {
                     FeatureHelpCentre(topics: (store.isPublisher ? [
                         ("Create a draft", "Open Create, choose the content type, and enter the real title, producer and metadata. The local Help links highlight the type and title controls."),
