@@ -14,6 +14,8 @@ struct WalkthroughStep: Equatable {
 struct WalkthroughSnapshot: Codable, Equatable {
     var completed: Set<String> = []
     var skipped: Set<String> = []
+    var evidenceStep: String? = nil
+    var evidence: Set<String>? = nil
 }
 
 struct WalkthroughProgress {
@@ -24,6 +26,9 @@ struct WalkthroughProgress {
     init(steps: [WalkthroughStep], skippable: Bool, snapshot: WalkthroughSnapshot = .init()) {
         precondition(Set(steps.map(\.id)).count == steps.count)
         self.steps = steps; self.skippable = skippable; self.snapshot = snapshot
+        if skippable, let step=current, snapshot.evidenceStep == step.id {
+            evidence=(snapshot.evidence ?? []).intersection(step.required)
+        }
     }
     var current: WalkthroughStep? {
         steps.first { !snapshot.completed.contains($0.id) && !(skippable && snapshot.skipped.contains($0.id)) }
@@ -33,20 +38,34 @@ struct WalkthroughProgress {
     @discardableResult mutating func record(stepID: String, successfulAction: String) -> Bool {
         guard let step = current, step.id == stepID, step.required.contains(successfulAction) else { return false }
         evidence.insert(successfulAction)
+        if skippable { snapshot.evidenceStep=step.id; snapshot.evidence=evidence }
         return true
     }
     @discardableResult mutating func advance() -> Bool {
         guard canContinue, let step = current else { return false }
-        snapshot.completed.insert(step.id); evidence.removeAll()
+        snapshot.completed.insert(step.id); clearEvidence()
         return true
     }
     @discardableResult mutating func skipRemaining() -> Bool {
         guard skippable, current != nil else { return false }
         snapshot.skipped.formUnion(steps.map(\.id).filter { !snapshot.completed.contains($0) })
-        evidence.removeAll()
+        clearEvidence()
         return true
     }
+    @discardableResult mutating func skipCurrent() -> Bool {
+        guard skippable, let step=current else { return false }
+        snapshot.skipped.insert(step.id); clearEvidence(); return true
+    }
+    @discardableResult mutating func retrySkipped() -> Bool {
+        guard skippable else { return false }
+        let ids=Set(steps.map(\.id))
+        guard !snapshot.skipped.isDisjoint(with:ids) else { return false }
+        snapshot.skipped.subtract(ids); clearEvidence(); return true
+    }
+    private mutating func clearEvidence() {
+        evidence.removeAll();snapshot.evidenceStep=nil;snapshot.evidence=nil
+    }
     mutating func replay() {
-        let ids = Set(steps.map(\.id)); snapshot.completed.subtract(ids); snapshot.skipped.subtract(ids); evidence.removeAll()
+        let ids = Set(steps.map(\.id)); snapshot.completed.subtract(ids); snapshot.skipped.subtract(ids); clearEvidence()
     }
 }
