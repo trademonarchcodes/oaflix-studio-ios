@@ -86,7 +86,8 @@ struct SubmissionDetail: View {
     @State private var preferredRelease = ReleasePolicy.pickerMinimum()
     @State private var edit = false
     @Environment(\.dismiss) private var dismiss
-    init(store:StudioStore,initial:Submission) { self.store=store; _row=State(initialValue:initial) }
+    let showsGuideBar:Bool
+    init(store:StudioStore,initial:Submission,showsGuideBar:Bool=false) { self.store=store; self.showsGuideBar=showsGuideBar;_row=State(initialValue:initial) }
     var ownsDraft: Bool { row.publisher_id==store.identity.account.id && row.editable && store.isPublisher }
     var body: some View {
         Form {
@@ -121,7 +122,8 @@ struct SubmissionDetail: View {
             if store.identity.role == .superAdmin && ["pending","rejected"].contains(row.status) { review }
             if busy { Section { ProgressView(value:progress).tint(accent); Text("Processing…").font(.caption) } }
             if let message { Section { Text(message).font(.callout) } }
-        }.onAppear{
+        }.safeAreaInset(edge:.top,spacing:0){if showsGuideBar {StudioGuideBar(guide:guide)}}
+        .onAppear{
             guide.record("submission-loaded",step:"admin.review")
             guide.record("status-loaded",step:"creator.track-edit")
         }.onChange(of:guide.current?.id) { id in
@@ -222,7 +224,14 @@ struct SubmissionDetail: View {
         busy=true; message=nil
         Task {
             defer { busy=false }
-            do { row=try await store.api.submitForReview(row,identity:store.identity); store.replace(row); message="Review status confirmed: \(row.status).";guide.record("submission-confirmed",step:"creator.submit") }
+            do {
+                row=try await store.api.submitForReview(row,identity:store.identity)
+                store.replace(row)
+                guide.record("submission-confirmed",step:"creator.submit")
+                let receipt=StudioSubmissionReceipt(title:row.title)
+                dismiss()
+                store.submissionReceipt=receipt
+            }
             catch { message=error.localizedDescription }
         }
     }
